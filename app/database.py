@@ -9,9 +9,18 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+CONNECT_TIMEOUT_SECONDS = 30
+
+
+def _direct_database_url(url: str) -> str:
+    """Neon pooler URLs can hang on DDL; use the direct endpoint for migrations."""
+    return url.replace("-pooler.", ".")
+
+
 engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
+    connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -27,13 +36,41 @@ def get_db():
         db.close()
 
 
-def run_migrations() -> None:
-    from alembic import command
+def _get_alembic_config():
     from alembic.config import Config
 
     root = Path(__file__).resolve().parent.parent
     alembic_cfg = Config(str(root / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(root / "migrations"))
+    migration_url = _direct_database_url(settings.database_url)
+    alembic_cfg.set_main_option("sqlalchemy.url", migration_url)
+    return alembic_cfg
+
+
+def _is_at_head() -> bool:
+    alembic_cfg = _get_alembic_config()
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(alembic_cfg)
+    head = script.get_current_head()
+    if not head:
+        return True
+
+    try:
+        with engine.connect() as connection:
+            current = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar()
+        return current == head
+    except Exception:
+        return False
+
+
+def run_migrations() -> None:
+    from alembic import command
+
+    logger.info("Checking database migration status...")
+    alembic_cfg = _get_alembic_config()
 
     inspector = inspect(engine)
     table_names = set(inspector.get_table_names())
@@ -43,6 +80,11 @@ def run_migrations() -> None:
         command.stamp(alembic_cfg, "head")
         return
 
+    if _is_at_head():
+        logger.info("Database schema already at head; skipping migration")
+        return
+
+    logger.info("Applying Alembic migrations (using direct DB endpoint)...")
     command.upgrade(alembic_cfg, "head")
     logger.info("Alembic migrations applied")
 
@@ -67,10 +109,12 @@ def create_tables():
 
 
 def init_database() -> None:
+    logger.info("Initializing database...")
     if settings.auto_migrate:
         run_migrations()
-        return
-    create_tables()
+    else:
+        create_tables()
+    logger.info("Database initialized")
 
 
 def check_database_connection() -> bool:

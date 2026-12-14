@@ -36,7 +36,7 @@ target_metadata = Base.metadata
 def get_url():
     database_url = os.getenv("DATABASE_URL")
     if database_url:
-        return database_url
+        return database_url.replace("-pooler.", ".")
 
     user = os.getenv("DB_USER", "postgres")
     password = os.getenv("DB_PASSWORD")

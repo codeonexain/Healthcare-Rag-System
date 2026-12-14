@@ -140,9 +140,14 @@ class RAGService:
             return
         self._models_loading = True
         try:
+            logger.info("Warming up embeddings and vector store...")
             self._initialize()
+            logger.info("Loading extractive QA model...")
             self._initialize_qa()
+            if settings.enable_reranker:
+                logger.info("Loading reranker model (this can take several minutes on CPU)...")
             self._initialize_reranker()
+            logger.info("Loading generative model...")
             self._initialize_generative()
             self._models_ready = True
             logger.info("All RAG models loaded and ready")
